@@ -183,7 +183,16 @@ function drawPitch(state) {
     const dir = end === 0 ? 1 : -1;
     const gx = end === 0 ? PITCH.x : PITCH.x + PITCH.w;
     const gxOut = gx - dir * GOAL_DEPTH; // 30 beyond the goal line
-    const goalRect = [[gxOut, CY - GOAL_HALF], [gxOut, CY + GOAL_HALF], [gx, CY + GOAL_HALF], [gx, CY - GOAL_HALF]];
+    // polyWorld expects {x,y} objects — goalRect was arrays, so p.x was
+    // undefined and the ground quad (apron + white fill + outline) never
+    // rendered at all: the net stood on dark void, looking detached.
+    const goalRect = [{ x: gxOut, y: CY - GOAL_HALF }, { x: gxOut, y: CY + GOAL_HALF }, { x: gx, y: CY + GOAL_HALF }, { x: gx, y: CY - GOAL_HALF }];
+    // Turf apron under the net: without it the net box stands on the dark
+    // stands and reads as a floating cage, detached from the pitch. A
+    // strip of grass behind the line anchors it to the turf.
+    ctx.fillStyle = '#1a6e31';
+    polyWorld(state, goalRect, true);
+    ctx.fill();
     ctx.fillStyle = 'rgba(255,255,255,0.12)';
     polyWorld(state, goalRect, true);
     ctx.fill();
@@ -531,31 +540,64 @@ function drawBallEntity(state) {
       ctx.fill();
     });
   }
-  // The ball: bigger white core, thick dark ring and a soft white halo, so
-  // it reads at speed against the white pitch lines and the green turf —
-  // even from the Tactical Wide camera, a whole pitch away.
+  // The ball is drawn in code (canvas), never an image file — but a flat
+  // white disc reads as a sticker. So it is a real soccer ball: a shaded
+  // sphere with the classic black-pentagon panels and seams.
+  const inGoal = (b.x <= 96 || b.x >= 1184) && b.y >= 300 && b.y <= 428;
+  const bs = inGoal ? 1.55 : 1;
   const by = q.y - b.z * 0.55 * s;
-  const halo = ctx.createRadialGradient(q.x, by, 4 * s, q.x, by, 34 * s);
-  halo.addColorStop(0, 'rgba(255,255,255,0.30)');
+  const R = 15.5 * s * bs;
+  const halo = ctx.createRadialGradient(q.x, by, 4 * s, q.x, by, 34 * s * bs);
+  halo.addColorStop(0, inGoal ? 'rgba(245,197,24,0.45)' : 'rgba(255,255,255,0.30)');
   halo.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = halo;
   ctx.beginPath();
-  ctx.arc(q.x, by, 34 * s, 0, Math.PI * 2);
+  ctx.arc(q.x, by, 34 * s * bs, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = '#f8fafc';
+  // Sphere shading: bright top-left, darker bottom-right, so the ball is
+  // round, not flat.
+  const shade = ctx.createRadialGradient(q.x - R * 0.35, by - R * 0.35, R * 0.1, q.x, by, R);
+  shade.addColorStop(0, '#ffffff');
+  shade.addColorStop(0.7, '#f1f5f9');
+  shade.addColorStop(1, '#cbd5e1');
+  ctx.fillStyle = shade;
   ctx.beginPath();
-  ctx.arc(q.x, by, 15.5 * s, 0, Math.PI * 2);
+  ctx.arc(q.x, by, R, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = '#111827';
-  ctx.lineWidth = 4.5;
+  ctx.lineWidth = 4 * bs;
   ctx.stroke();
+  // Central black pentagon.
+  const pr = R * 0.45;
   ctx.fillStyle = '#111827';
   ctx.beginPath();
-  ctx.arc(q.x - 2.7 * s, by - 1.8 * s, 4.3 * s, 0, Math.PI * 2);
+  for (let i = 0; i < 5; i++) {
+    const a = -Math.PI / 2 + (i * 2 * Math.PI) / 5;
+    const px = q.x + Math.cos(a) * pr;
+    const py = by + Math.sin(a) * pr;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
   ctx.fill();
-  ctx.beginPath();
-  ctx.arc(q.x + 4.5 * s, by + 3.6 * s, 3.2 * s, 0, Math.PI * 2);
-  ctx.fill();
+  // Seams from the pentagon vertices out to the rim.
+  ctx.strokeStyle = 'rgba(17,24,39,0.55)';
+  ctx.lineWidth = 1.6 * s * bs;
+  for (let i = 0; i < 5; i++) {
+    const a = -Math.PI / 2 + (i * 2 * Math.PI) / 5;
+    ctx.beginPath();
+    ctx.moveTo(q.x + Math.cos(a) * pr, by + Math.sin(a) * pr);
+    ctx.lineTo(q.x + Math.cos(a) * R * 0.98, by + Math.sin(a) * R * 0.98);
+    ctx.stroke();
+  }
+  // In the net, the ball gets a gold ring so the goal moment reads.
+  if (inGoal) {
+    ctx.strokeStyle = '#f5c518';
+    ctx.lineWidth = 4 * s;
+    ctx.beginPath();
+    ctx.arc(q.x, by, R + 5 * s, 0, Math.PI * 2);
+    ctx.stroke();
+  }
 }
 
 // Far to near: players and the ball sorted by camera depth.
