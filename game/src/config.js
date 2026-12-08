@@ -22,7 +22,10 @@ export const PITCH = {
   ],
 };
 export const GOAL_HALF = 64;
-export const GOAL_DEPTH = 30;
+// Shallow net (v6): the goal must read as ON the goal line, not jutting
+// out into the stands. 30 was a deep box floating outside the pitch;
+// 12 is a real net depth (~1.2 m) that sits on the line.
+export const GOAL_DEPTH = 12;
 
 export const HALF_SECONDS = 120;
 export const TEAM_SIZE = 7;
