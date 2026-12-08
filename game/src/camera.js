@@ -1,212 +1,207 @@
-// MONSOON DERBY — camera.js
-// One job: the 12 broadcast camera presets and the pseudo-perspective
-// projection every preset shares. The camera NEVER changes the match —
-// it only changes how the same world reaches the screen.
-//
-// Projection: the pitch is a trapezoid, not a flat map. Each world point has
-// a depth coordinate v (0 = far end, 1 = near end) and a lateral coordinate.
-// Depth compresses toward the far end (tilt) and widens toward the near end,
-// so the eye reads distance from the trapezoid + shadows, like a TV broadcast.
-// Players are drawn with height + shadows, the ball with height (z) + shadow.
-// Two axis modes: 'y' (camera on the side, depth runs down the pitch) and
-// 'x' (camera behind a goal, depth runs along the pitch).
+// Monsoon Derby — cameras (v2 rewrite).
+// Twelve presets over one pseudo-perspective projection. The pitch is
+// viewed from the side: world x runs along the pitch, world y across it.
+// A camera view is { axis, tilt, zoom, depth, lat, sx, sy }:
+//   axis  — which world axis is "depth" (perspective runs along it)
+//   depth — world coordinate of the anchor along the depth axis
+//   lat   — world coordinate of the anchor across the pitch
+//   sx,sy — screen position the anchor maps to
+//   tilt  — perspective strength; zoom — base scale.
+// Projection: f = 1 + tilt * d / half, fy = 1 + (tilt / 2) * d / half,
+// where d is the signed distance from the anchor along the depth axis.
 
-import { PITCH } from './config.js';
-import { clamp } from './physics.js';
+import { PITCH, VIEW_W, VIEW_H, HUD_H, TICKER_H } from './config.js';
+import { clamp, lerp } from './physics.js';
 
-// Each preset is one tuple: (tilt, zoom, axis, anchor, follow, screen anchor).
-// tilt 0 = flat, higher = steeper trapezoid. zoom scales the whole view.
-// anchor = what the camera tracks; follow = tracking speed (0 = locked).
-// sx/sy = where the anchor sits on screen.
 export const CAMERAS = [
-  { name: 'BROADCAST', short: 'BROADCAST', tilt: 0.42, zoom: 0.92, axis: 'y', anchor: 'ball', follow: 2.2, sx: 640, sy: 400, desc: 'Modern TV broadcast' },
-  { name: 'SIDELINE LOW', short: 'SIDELINE', tilt: 0.55, zoom: 0.81, axis: 'y', anchor: 'ball', follow: 3.0, sx: 640, sy: 280, desc: 'Ground-level drama' }, // zoom/sy frame BOTH goals with the ball near midfield (zoom > 0.80 keeps the wide name tags off)
-  { name: 'BEHIND GOAL', short: 'BEHIND GOAL', tilt: 0.50, zoom: 1.05, axis: 'x', anchor: 'goal', follow: 1.6, sx: 640, sy: 350, desc: 'From behind the goal' },
-  { name: 'TACTICAL WIDE', short: 'TACTICAL', tilt: 0.28, zoom: 0.62, axis: 'y', anchor: 'center', follow: 0, sx: 640, sy: 360, desc: 'Whole pitch, read the shape' },
-  { name: 'CLOSE-UP FOLLOW', short: 'CLOSE-UP', tilt: 0.50, zoom: 1.65, axis: 'y', anchor: 'carrier', follow: 4.0, sx: 640, sy: 430, desc: 'Tight on the ball carrier' },
-  { name: 'END-TO-END', short: 'END-TO-END', tilt: 0.60, zoom: 0.55, axis: 'x', anchor: 'ball', follow: 1.8, sx: 640, sy: 380, desc: 'Down the length of the pitch' },
-  { name: 'CORNER CAM', short: 'CORNER', tilt: 0.58, zoom: 1.35, axis: 'y', anchor: 'corner', follow: 2.6, sx: 640, sy: 430, desc: 'From the corner flag' },
-  { name: 'KEEPER CAM', short: 'KEEPER', tilt: 0.50, zoom: 1.30, axis: 'x', anchor: 'keeper', follow: 3.2, sx: 640, sy: 410, desc: 'Over the keeper’s shoulder' },
-  { name: 'REPLAY CAM', short: 'REPLAY', tilt: 0.60, zoom: 1.45, axis: 'x', anchor: 'goal', follow: 2.4, sx: 640, sy: 410, desc: 'Goal replay angle' },
-  { name: 'AERIAL LOW', short: 'AERIAL', tilt: 0.16, zoom: 0.80, axis: 'y', anchor: 'ball', follow: 1.0, sx: 640, sy: 360, desc: 'High above the pitch' },
-  { name: 'DUGOUT', short: 'DUGOUT', tilt: 0.52, zoom: 1.15, axis: 'y', anchor: 'dugout', follow: 1.4, sx: 640, sy: 450, desc: 'From the technical area' },
-  { name: 'CROWD CAM', short: 'CROWD', tilt: 0.34, zoom: 0.72, axis: 'y', anchor: 'center', follow: 0.5, sx: 640, sy: 330, desc: 'From the stands' },
+  { name: 'Broadcast', short: 'BROADCAST', axis: 'y', tilt: 0.42, zoom: 0.92, sy: 400, anchor: 'ball', desc: 'The classic wide view' },
+  { name: 'Sideline Low', short: 'SIDELINE', axis: 'y', tilt: 0.55, zoom: 0.81, sy: 280, anchor: 'ball', desc: 'Low and tight on the touchline' },
+  { name: 'Behind Goal', short: 'BEHIND GOAL', axis: 'x', tilt: 0.50, zoom: 1.05, sy: 350, anchor: 'goal', desc: 'Straight down the barrel' },
+  { name: 'Tactical Wide', short: 'TACTICAL', axis: 'y', tilt: 0.28, zoom: 0.62, sy: 360, anchor: 'ball', desc: 'Whole pitch, read the shape' },
+  { name: 'Close-Up Follow', short: 'CLOSE-UP', axis: 'y', tilt: 0.50, zoom: 1.65, sy: 430, anchor: 'controlled', desc: 'Glued to your player' },
+  { name: 'End-to-End', short: 'END-TO-END', axis: 'x', tilt: 0.60, zoom: 0.55, sy: 380, anchor: 'ball', desc: 'The full length of the storm' },
+  { name: 'Corner Cam', short: 'CORNER', axis: 'y', tilt: 0.58, zoom: 1.35, sy: 430, anchor: 'corner', desc: 'From the corner flag' },
+  { name: 'Keeper Cam', short: 'KEEPER', axis: 'x', tilt: 0.50, zoom: 1.30, sy: 410, anchor: 'keeper', desc: 'Through the keeper’s eyes' },
+  { name: 'Replay Cam', short: 'REPLAY', axis: 'x', tilt: 0.50, zoom: 2.05, sy: 400, anchor: 'goal', desc: 'Goal cam — every finish, up close' },
+  { name: 'Aerial Low', short: 'AERIAL', axis: 'y', tilt: 0.16, zoom: 0.80, sy: 360, anchor: 'ball', desc: 'High above the rain' },
+  { name: 'Dugout', short: 'DUGOUT', axis: 'y', tilt: 0.52, zoom: 1.15, sy: 450, anchor: 'dugout', desc: 'From the bench' },
+  { name: 'Crowd Cam', short: 'CROWD', axis: 'y', tilt: 0.34, zoom: 0.72, sy: 330, anchor: 'ball', desc: 'Among the umbrellas' },
 ];
 
-export function presetLabel(state) {
-  const p = CAMERAS[state.cam] || CAMERAS[0];
-  return `${state.cam + 1} · ${p.name}`;
-}
+// The view most recently built by ensureCamView; worldFrom() reads it.
+let current = null;
 
-// Depth (0..1) and lateral (world px) of a world point under an axis.
-function depthOfAxis(axis, wx, wy) {
-  return axis === 'x' ? (wx - PITCH.x) / PITCH.w : (wy - PITCH.y) / PITCH.h;
-}
-function lateralOfAxis(axis, wx, wy) {
-  return axis === 'x' ? wy : wx;
-}
-
-// World point from (lateral px, depth 0..1) under an axis.
-export function worldFrom(axis, lat, depth) {
-  if (axis === 'x') return { x: PITCH.x + depth * PITCH.w, y: lat };
-  return { x: lat, y: PITCH.y + depth * PITCH.h };
-}
-
-// Where a preset wants to look, in world px (depth + lateral of its axis).
-function anchorTarget(state, preset) {
-  const b = state.ball;
-  const axis = preset.axis;
-  const toDL = (wx, wy) => ({ depth: axis === 'x' ? wx : wy, lat: axis === 'x' ? wy : wx });
-  const lead = (wx, wy, vx, vy) => ({
-    x: clamp(wx + (vx || 0) * 0.22, PITCH.x + 20, PITCH.x + PITCH.w - 20),
-    y: clamp(wy + (vy || 0) * 0.22, PITCH.y + 20, PITCH.y + PITCH.h - 20),
-  });
+function anchorPoint(state, preset) {
+  const cx = PITCH.x + PITCH.w / 2;
+  const cy = PITCH.y + PITCH.h / 2;
+  const ball = state.ball || { x: cx, y: cy };
   switch (preset.anchor) {
-    case 'center':
-      return toDL(PITCH.x + PITCH.w / 2, PITCH.y + PITCH.h / 2);
-    case 'carrier': {
-      const owner = state.ballOwner >= 0 ? state.players[state.ballOwner] : null;
-      const p = lead(owner ? owner.x : b.x, owner ? owner.y : b.y, owner ? owner.vx : b.vx, owner ? owner.vy : b.vy);
-      return toDL(p.x, p.y);
-    }
-    case 'goal': {
-      // The goal the ball is heading for: the one the possessing team attacks,
-      // or the goal nearest the ball when loose, or the last goal scored.
-      // Anchor halfway between the ball and that goal mouth, so a tight
-      // behind-goal shot still keeps the ball in frame.
-      if (state.camGoal) {
-        return toDL(state.camGoal.x, state.camGoal.y);
-      }
-      const team = state.ballOwner >= 0 ? state.players[state.ballOwner].team : state.userTeam;
-      const attackRight = state.attackRight ? state.attackRight[team] : true;
-      const gx = attackRight ? PITCH.x + PITCH.w : PITCH.x;
-      const gy = PITCH.y + PITCH.h / 2;
-      return toDL((b.x + gx) / 2, (b.y + gy) / 2);
-    }
-    case 'corner': {
-      const cx = b.x < PITCH.x + PITCH.w / 2 ? PITCH.x : PITCH.x + PITCH.w;
-      const cy = b.y < PITCH.y + PITCH.h / 2 ? PITCH.y : PITCH.y + PITCH.h;
-      return toDL(cx, cy);
+    case 'controlled': {
+      const p = state.players && state.players[state.controlled];
+      return p ? { x: p.x, y: p.y } : { x: ball.x, y: ball.y };
     }
     case 'keeper': {
-      let best = null;
-      let bd = 1e9;
-      for (const p of state.players) {
-        if (p.role !== 'GK') continue;
-        const d = Math.hypot(p.x - b.x, p.y - b.y);
-        if (d < bd) { bd = d; best = p; }
-      }
-      const p = best || { x: PITCH.x, y: PITCH.y + PITCH.h / 2, vx: 0, vy: 0 };
-      const led = lead(p.x, p.y, p.vx, p.vy);
-      return toDL(led.x, led.y);
+      const k = state.players && state.players.find((p) => p.team === 1 && p.role === 'GK');
+      return k ? { x: k.x, y: k.y } : { x: PITCH.x + PITCH.w - 54, y: cy };
     }
+    case 'corner':
+      return { x: PITCH.x + PITCH.w, y: PITCH.y + PITCH.h };
+    case 'goal':
+      // Frame the ball and the goal it is heading for: midway between
+      // the ball and the right-hand goal mouth.
+      return { x: (ball.x + PITCH.x + PITCH.w) / 2, y: cy };
     case 'dugout':
-      return toDL(clamp(b.x, PITCH.x + 60, PITCH.x + PITCH.w - 60), PITCH.y + PITCH.h - 12);
+      return { x: cx, y: PITCH.y + PITCH.h - 12 };
     case 'ball':
-    default: {
-      const p = lead(b.x, b.y, b.vx, b.vy);
-      return toDL(p.x, p.y);
-    }
+    default:
+      return { x: ball.x, y: ball.y };
   }
 }
 
-// Smoothed camera view the renderer reads: { axis, tilt, zoom, depth, lat, sx, sy }.
-export function ensureCamView(state) {
-  if (state.camView) return state.camView;
-  const preset = CAMERAS[state.cam] || CAMERAS[0];
-  const t = anchorTarget(state, preset);
-  state.camView = {
-    axis: preset.axis, tilt: preset.tilt, zoom: preset.zoom,
-    depth: t.depth, lat: t.lat, sx: preset.sx, sy: preset.sy,
+function viewTargets(state, preset) {
+  const a = anchorPoint(state, preset);
+  const depth = preset.axis === 'x' ? a.x : a.y;
+  const lat = preset.axis === 'x' ? a.y : a.x;
+  return {
+    axis: preset.axis,
+    tilt: preset.tilt,
+    zoom: preset.zoom,
+    depth,
+    lat,
+    sx: VIEW_W / 2,
+    sy: preset.sy,
   };
+}
+
+// Build (or rebuild after a camera switch) the live view for the
+// state's current camera. Cheap and idempotent; the render calls it
+// for every frame.
+export function ensureCamView(state) {
+  const preset = CAMERAS[clamp(state.cam || 0, 0, CAMERAS.length - 1)];
+  if (!state.camView || state.camView.cam !== state.cam) {
+    const t = viewTargets(state, preset);
+    state.camView = { ...t, cam: state.cam };
+  }
+  current = state.camView;
   return state.camView;
 }
 
-// Switch to a preset. Snaps the anchor to the new target (no cross-pitch
-// swoop), lets zoom/tilt glide to the new values, shows the name on screen.
-export function setCamera(state, idx, silent) {
-  const n = ((idx % CAMERAS.length) + CAMERAS.length) % CAMERAS.length;
-  state.cam = n;
-  const preset = CAMERAS[n];
+// Ease the live view toward its preset targets and the moving anchor.
+// dt seconds since the last frame; safe to call with no dt.
+export function updateCamera(state, dt) {
+  const step = typeof dt === 'number' && dt > 0 && dt < 1 ? dt : 0.016;
   const view = ensureCamView(state);
-  const t = anchorTarget(state, preset);
-  view.axis = preset.axis;
-  view.depth = t.depth;
-  view.lat = t.lat;
-  view.sx = preset.sx;
+  const preset = CAMERAS[clamp(state.cam || 0, 0, CAMERAS.length - 1)];
+  const t = viewTargets(state, preset);
+  const k = 1 - Math.exp(-3.5 * step);
+  view.axis = t.axis;
+  view.tilt = preset.tilt;
+  view.zoom = preset.zoom;
+  view.sx = VIEW_W / 2;
   view.sy = preset.sy;
-  if (!silent) {
+  view.depth = lerp(view.depth, t.depth, k);
+  view.lat = lerp(view.lat, t.lat, k);
+  current = view;
+  return view;
+}
+
+export function setCamera(state, index, announce) {
+  const i = clamp(Math.round(index), 0, CAMERAS.length - 1);
+  state.cam = i;
+  state.camView = null;
+  ensureCamView(state);
+  if (announce) {
     state.camToast = presetLabel(state);
-    state.camToastT = 1.8;
+    state.camToastTag = CAMERAS[i].tag;
+    state.camToastT = 2.4;
   }
-  return preset;
+  return state.cam;
 }
 
 export function cycleCamera(state) {
-  return setCamera(state, state.cam + 1, false);
+  return setCamera(state, ((state.cam || 0) + 1) % CAMERAS.length, true);
 }
 
-// Ease the smoothed view toward its preset target every frame.
-export function updateCamera(state, dt) {
-  const preset = CAMERAS[state.cam] || CAMERAS[0];
-  const view = ensureCamView(state);
-  view.axis = preset.axis;
-  view.sx = preset.sx;
-  view.sy = preset.sy;
-  const t = anchorTarget(state, preset);
-  if (preset.follow === 0) {
-    view.depth = t.depth;
-    view.lat = t.lat;
+export function presetLabel(state) {
+  const i = clamp(state.cam || 0, 0, CAMERAS.length - 1);
+  return `${i + 1} · ${CAMERAS[i].name.toUpperCase()}`;
+}
+
+// Map a pitch point to screen pixels. Returns { x, y, s } where s is
+// the perspective scale at that depth (for sizing players and the ball).
+export function project(state, x, y) {
+  const v = ensureCamView(state);
+  const along = v.axis === 'x' ? x : y;
+  const across = v.axis === 'x' ? y : x;
+  const half = v.axis === 'x' ? PITCH.w / 2 : PITCH.h / 2;
+  const d = along - v.depth;
+  const f = Math.max(0.12, 1 + (v.tilt * d) / half);
+  const fy = Math.max(0.12, 1 + ((v.tilt / 2) * d) / half);
+  return {
+    x: v.sx + (across - v.lat) * v.zoom * f,
+    y: v.sy + d * v.zoom * fy,
+    s: v.zoom * f,
+  };
+}
+
+// World point on the pitch plane: `coord` is the world coordinate
+// along the other axis, and t is the fraction along `axis` (t = 1 far
+// edge, t = 0 near edge; just outside [0, 1] is the stands, where the
+// crowd stands). Returned as an object with .x/.y and [0]/[1], so
+// callers can use whichever form they expect.
+export function worldFrom(axis, coord, t) {
+  let x, y;
+  if (axis === 'y') {
+    x = coord;
+    y = PITCH.y + (1 - t) * PITCH.h;
   } else {
-    const k = 1 - Math.exp(-preset.follow * dt);
-    view.depth += (t.depth - view.depth) * k;
-    view.lat += (t.lat - view.lat) * k;
+    x = PITCH.x + (1 - t) * PITCH.w;
+    y = coord;
   }
-  const g = 1 - Math.exp(-3 * dt);
-  view.zoom += (preset.zoom - view.zoom) * g;
-  view.tilt += (preset.tilt - view.tilt) * g;
-  if (state.camToastT > 0) state.camToastT -= dt;
+  return { x, y, 0: x, 1: y };
 }
 
-// World (wx, wy) -> screen { x, y, s } where s is the local scale at that depth.
-export function project(state, wx, wy) {
-  const view = ensureCamView(state);
-  const axis = view.axis;
-  const span = axis === 'x' ? PITCH.w : PITCH.h;
-  const v = depthOfAxis(axis, wx, wy);
-  // The anchor's own depth coordinate (stored in world px of this axis).
-  const vAnchor = axis === 'x' ? (view.depth - PITCH.x) / PITCH.w : (view.depth - PITCH.y) / PITCH.h;
-  const lat = lateralOfAxis(axis, wx, wy);
-  const s = view.zoom * (1 - view.tilt + 2 * view.tilt * v);
-  const y = view.sy
-    + span * view.zoom * ((1 - view.tilt) * v + view.tilt * v * v)
-    - span * view.zoom * ((1 - view.tilt) * vAnchor + view.tilt * vAnchor * vAnchor);
-  const x = view.sx + (lat - view.lat) * s;
-  return { x, y, s };
+// Depth key for one pitch point: its projected screen height. The
+// render sorts entities by this (far/top first, near last).
+export function sortDepth(state, x, y) {
+  try {
+    return project(state, x, y).y;
+  } catch (e) {
+    return y;
+  }
 }
 
-// Depth value used to sort entities far -> near (larger depth = nearer).
-export function sortDepth(state, wx, wy) {
-  const view = ensureCamView(state);
-  return view.axis === 'x' ? wx : wy;
-}
-
-// Edge markers for the ball and both goal mouths when they fall outside the
-// visible play area — the HUD carries what a tight preset cannot show.
+// Markers for the ball and players currently outside the frame, so the
+// render can point at them from the screen edge.
 export function offscreenMarkers(state, top, bottom) {
-  const markers = [];
-  const cy = PITCH.y + PITCH.h / 2;
-  const points = [
-    { wx: state.ball.x, wy: state.ball.y, label: 'BALL', colour: '#f8fafc' },
-    { wx: PITCH.x, wy: cy, label: 'GOAL', colour: '#f5c518' },
-    { wx: PITCH.x + PITCH.w, wy: cy, label: 'GOAL', colour: '#14b8a6' },
-  ];
-  for (const p of points) {
-    const q = project(state, p.wx, p.wy);
-    if (q.x >= 30 && q.x <= 1250 && q.y >= top + 10 && q.y <= bottom - 10) continue;
-    const ex = clamp(q.x, 30, 1250);
-    const ey = clamp(q.y, top + 16, bottom - 16);
-    markers.push({ x: ex, y: ey, angle: Math.atan2(q.y - ey, q.x - ex), label: p.label, colour: p.colour });
+  // Edge indicators for the ball/players outside the play area: the
+  // strip between the HUD (top) and the ticker (bottom). Callers pass
+  // top = HUD_H and bottom = VIEW_H - TICKER_H.
+  const topY = typeof top === 'number' ? top : HUD_H;
+  const botY = typeof bottom === 'number' ? bottom : VIEW_H - TICKER_H;
+  const margin = 24;
+  const out = [];
+  const items = [];
+  if (state.ball) items.push({ x: state.ball.x, y: state.ball.y, label: 'BALL' });
+  for (const p of state.players || []) items.push({ x: p.x, y: p.y, label: p.name });
+  for (const it of items) {
+    let s;
+    try {
+      s = project(state, it.x, it.y);
+    } catch (e) {
+      continue;
+    }
+    if (s.x >= -margin && s.x <= VIEW_W + margin && s.y >= topY - margin && s.y <= botY + margin) continue;
+    let side = 'left';
+    if (s.x > VIEW_W + margin) side = 'right';
+    else if (s.y < topY - margin) side = 'top';
+    else if (s.y > botY + margin) side = 'bottom';
+    out.push({
+      x: clamp(s.x, 16, VIEW_W - 16),
+      y: clamp(s.y, topY + 8, botY - 8),
+      side,
+      label: it.label,
+    });
   }
-  return markers;
+  return out;
 }

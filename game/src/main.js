@@ -1,294 +1,389 @@
-// MONSOON DERBY — main.js
-// One job: wire everything together — the game loop, menu clicks, screen
-// transitions, demo autoplay, camera switching, and the ?shot= presets the
-// screenshots use. Screenshots are real renders of this code in a browser,
-// never edited.
+// Monsoon Derby — boot, game loop and staging presets (v2 rewrite).
+// The render owns all drawing; this file owns the loop, the input
+// wiring and the frozen staged states used for screenshots.
 
-import { VIEW_W, VIEW_H, FORMATIONS } from './config.js';
-import { createMatch, startMatch, updateMatch, showBanner, pushCommentary, minuteLabel, doPass, trailPush } from './match.js';
-import { updateBall } from './physics.js';
+import * as input from './input.js';
+import {
+  createMatch,
+  startMatch,
+  updateMatch,
+  doPass,
+  doShoot,
+  doSlideTackle,
+  showBanner,
+  minuteLabel,
+  trailPush,
+} from './match.js';
 import { draw, setContext, menuButtons, cameraButtons } from './render.js';
 import { setCamera, cycleCamera, updateCamera } from './camera.js';
-import * as input from './input.js';
-import { unlockAudio, toggleMute, playClick, playWhistle } from './audio.js';
+import { unlockAudio, playClick, playWhistle, toggleMute } from './audio.js';
+import { VIEW_W, VIEW_H } from './config.js';
+import { clamp, dist } from './physics.js';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
-canvas.width = VIEW_W;
-canvas.height = VIEW_H;
 setContext(ctx);
 input.initInput(canvas);
 
-const state = createMatch();
-window.__MONSOON__ = state; // test hook: headless checks read the live state
+let state = createMatch();
+let frozen = false;
+let presetMode = null;
+let prevScreen = state.screen;
+let lastTime = performance.now();
 
-const params = new URLSearchParams(location.search);
-state.demo = params.get('demo') === '1';
-state.speed = Math.min(8, Math.max(1, Number(params.get('speed') || 1) || 1));
+function findPlayer(s, name) {
+  return s.players.find((p) => p.name === name);
+}
 
-// ---- screenshot presets: real renders of a mid-match state -----------------
-function presetPlay() {
-  startMatch(state);
-  state.half = 2;
-  state.clock = 47;
-  state.score = [1, 0];
-  state.attackRight = [false, true]; // LIGHTNING attacks left in the 2nd half
-  // Spread the players around a live midfield battle; LIGHTNING midfielder on the ball.
-  const spots = [
-    [0.9, 0.5], [0.3, 0.22], [0.3, 0.78], [0.34, 0.5],
-    [0.52, 0.3], [0.56, 0.55], [0.72, 0.42],
-    [0.1, 0.5], [0.72, 0.2], [0.72, 0.8], [0.66, 0.5],
-    [0.5, 0.68], [0.44, 0.35], [0.3, 0.5],
-  ];
-  state.players.forEach((p, i) => {
-    const s = spots[i];
-    p.x = 96 + s[0] * 1088;
-    p.y = 106 + s[1] * 516;
-    p.stamina = 42 + ((i * 37) % 55);
-    p.facing = p.team === 0 ? Math.PI : 0;
+function placeAt(s, name, x, y) {
+  const p = findPlayer(s, name);
+  if (p) {
+    p.x = x;
+    p.y = y;
+    p.vx = 0;
+    p.vy = 0;
+    p.facing = x > 640 ? Math.PI : 0;
+  }
+  return p;
+}
+
+function setStamina(s, team, values) {
+  const members = s.players.filter((p) => p.team === team);
+  members.forEach((p, i) => {
+    p.stamina = values[i % values.length];
   });
-  // A pass is already travelling: D. Storm feeds R. Frost with a real
-  // doPass, so the still shows a genuine pass in flight — the ball trail
-  // records its path instead of a static ball at the carrier's feet.
-  state.ballOwner = 1; // D. Storm, LIGHTNING defender, has the ball
-  state.ball.x = state.players[1].x;
-  state.ball.y = state.players[1].y;
-  doPass(state, 1, 4, false);
-  state.controlled = 4; // R. Frost receives it
-  state.stats.shots = [5, 3];
-  state.stats.onTarget = [3, 1];
-  state.stats.xg = [0.86, 0.41];
-  state.stats.passes = [34, 29];
-  state.stats.tackles = [6, 4];
-  state.stats.fouls = [1, 2];
-  state.stats.saves = [1, 0];
-  state.stats.possession = [62, 40];
-  // The xG minute comes from the same clock the scoreboard shows.
-  state.lastXG = { value: 0.24, team: 0, minute: minuteLabel(state) };
-  pushCommentary(state, 'LIGHTNING lead 1-0 — R. Frost drives at the STORM back line!');
-  pushCommentary(state, 'The rain is heavier now. The ball is skidding off the wet turf.');
-  setCamera(state, 3, true); // TACTICAL WIDE for the gameplay shot — whole pitch + both goal mouths in one frame, no cropping
 }
 
-function presetGoal() {
-  presetPlay();
-  state.score = [2, 1];
-  state.clock = 38;
-  state.celebrate = 2.6;
-  state.scorer = state.players[6]; // G. Carter, the striker
-  state.scorer.goals = 2;
-  state.scorer.rating = 8.9;
-  state.lastScorerTeam = 0;
-  state.ball.x = 96 + 1088 - 40;
-  state.ball.y = 106 + 516 / 2;
-  state.ballOwner = -1;
-  state.ball.vx = 0; state.ball.vy = 0;
-  // Celebration in frame: the scorer and two teammates mob the goal mouth
-  // so the Replay Cam shows the celebration, not an empty net.
-  const gx = 96 + 1088;
-  const gy = 106 + 516 / 2;
-  state.players[6].x = gx - 110; state.players[6].y = gy + 46; state.players[6].facing = 0;
-  state.players[4].x = gx - 190; state.players[4].y = gy - 60; state.players[4].facing = 0;
-  state.players[5].x = gx - 230; state.players[5].y = gy + 90; state.players[5].facing = 0;
-  state.players[13].x = gx - 90; state.players[13].y = gy - 110; state.players[13].facing = Math.PI;
-  // The shot that beat the keeper: simulate it with the real ball physics
-  // (updateBall) from the scorer's boot to the ball's spot in the net, and
-  // keep its path as the ball trail — so the still shows the rising shot
-  // arcing in, not a static ball behind the banner. The celebration freeze
-  // holds the trail untouched until the screenshot is taken.
-  {
-    const shooter = state.players[6];
-    const sim = { x: shooter.x, y: shooter.y, vx: 0, vy: 0, z: 0, vz: 0 };
-    const sd = Math.hypot(gx - sim.x, gy - sim.y);
-    const speed = 420 + 0.7 * 520; // same charged-shot speed as doShoot
-    sim.vx = ((gx - sim.x) / sd) * speed;
-    sim.vy = ((gy - sim.y) / sd) * speed;
-    sim.vz = 50 + 0.7 * 130; // same lift as doShoot
-    for (let i = 0; i < 90 && sim.x < state.ball.x; i++) {
-      updateBall(sim, 1 / 60);
-      trailPush(state.ballTrail, sim.x, sim.y, sim.z);
-    }
-    // The ball's own spot closes the trail, so the arc lands on the ball.
-    trailPush(state.ballTrail, state.ball.x, state.ball.y, state.ball.z);
+function convergeCamera(s, steps) {
+  for (let i = 0; i < (steps || 120); i++) updateCamera(s, 0.016);
+}
+
+// 2nd half, 00:47 left, LIGHTNING 1-0 STORM, camera 4 Tactical Wide.
+// The ball has just left R. Frost's boot, mid-pass, trail behind it.
+export function presetPlay(s) {
+  startMatch(s);
+  s.screen = 'playing';
+  s.half = 2;
+  s.clock = 47;
+  s.score = [1, 0];
+  s.formations = [0, 0];
+  s.tactics = [
+    { pressing: 1, tempo: 1 },
+    { pressing: 1, tempo: 1 },
+  ];
+  s.stats.shots = [5, 3];
+  s.stats.onTarget = [3, 1];
+  s.stats.xg = [0.86, 0.41];
+  s.stats.passes = [34, 22];
+  s.stats.tackles = [6, 5];
+  s.stats.fouls = [2, 2];
+  s.stats.saves = [1, 2];
+  s.stats.possession = [61, 39];
+  s.lastXG = { value: 0.24, minute: 4 };
+  s.power = 0;
+  s.charging = false;
+  s.banner = null;
+  s.celebrate = 0;
+  s.kickoffFreeze = 0;
+
+  placeAt(s, 'D. Storm', 150, 364);
+  placeAt(s, 'B. Blaze', 380, 230);
+  placeAt(s, 'M. Fox', 380, 500);
+  placeAt(s, 'J. Cole', 600, 290);
+  placeAt(s, 'R. Frost', 640, 340);
+  placeAt(s, 'K. Drake', 620, 440);
+  placeAt(s, 'G. Carter', 850, 340);
+  placeAt(s, 'T. Rivers', 1130, 364);
+  placeAt(s, 'H. Hayes', 900, 230);
+  placeAt(s, 'O. Marsh', 900, 500);
+  placeAt(s, 'F. Reed', 700, 430);
+  placeAt(s, 'S. Gale', 480, 470);
+  placeAt(s, 'A. Bolt', 950, 340);
+  placeAt(s, 'R. Tempest', 800, 300);
+
+  // Team stamina averages land on 62% (LIGHTNING) and 68% (STORM);
+  // R. Frost, the controlled man, is still fresh.
+  setStamina(s, 0, [70, 60, 58, 64, 88, 52, 42]);
+  setStamina(s, 1, [74, 70, 66, 64, 70, 68, 64]);
+
+  const frost = findPlayer(s, 'R. Frost');
+  s.controlled = s.players.indexOf(frost);
+  s.ballOwner = s.controlled;
+  s.ball.x = 705;
+  s.ball.y = 318;
+  s.ball.z = 0;
+  s.ball.vx = 0;
+  s.ball.vy = 0;
+  s.ball.vz = 0;
+  s.ballTrail = [];
+  trailPush(s.ballTrail, 645, 338, 0);
+  trailPush(s.ballTrail, 665, 330, 0);
+  trailPush(s.ballTrail, 685, 324, 0);
+  trailPush(s.ballTrail, 705, 318, 0);
+
+  s.commentary = ['LIGHTNING recycle possession. The tempo drops, the rain does not.'];
+  setCamera(s, 3, false);
+  convergeCamera(s, 120);
+  frozen = true;
+  presetMode = 'play';
+  return s;
+}
+
+// 2nd half, 00:38 left, LIGHTNING 2-1 STORM. G. Carter has just
+// scored; the ball is on a rising arc into the goal, the crowd erupts,
+// camera 9 Replay Cam.
+export function presetGoal(s) {
+  presetPlay(s);
+  s.clock = 38;
+  s.score = [2, 1];
+  s.celebrate = 1;
+  for (const c of s.crowd) c.excite = 1;
+
+  // Goalmouth scramble: everyone who matters is in the box, the keeper
+  // is on his line, the scorer is beside the ball.
+  placeAt(s, 'G. Carter', 1075, 300);
+  placeAt(s, 'T. Rivers', 1130, 385);
+  placeAt(s, 'R. Tempest', 1045, 335);
+  placeAt(s, 'H. Hayes', 1105, 265);
+  placeAt(s, 'R. Frost', 1015, 385);
+  placeAt(s, 'K. Drake', 1065, 430);
+  placeAt(s, 'A. Bolt', 995, 445);
+  placeAt(s, 'S. Gale', 1025, 275);
+
+  // A goal later, legs are heavier: team averages 59% / 66%.
+  setStamina(s, 0, [66, 57, 55, 60, 84, 49, 42]);
+  setStamina(s, 1, [71, 68, 63, 61, 67, 66, 66]);
+
+  const carter = findPlayer(s, 'G. Carter');
+  s.scorer = carter;
+  s.ball.x = 1150;
+  s.ball.y = 350;
+  s.ball.z = 26;
+  s.ball.vx = 0;
+  s.ball.vy = 0;
+  s.ball.vz = 0;
+  s.ballTrail = [];
+  trailPush(s.ballTrail, 950, 300, 0);
+  trailPush(s.ballTrail, 1010, 315, 8);
+  trailPush(s.ballTrail, 1080, 330, 18);
+  trailPush(s.ballTrail, 1150, 350, 26);
+
+  showBanner(s, 'GOAL!', `LIGHTNING FC — G. Carter ${minuteLabel(s)}`, 2);
+  s.commentary = ['GOAL! The crowd erupts — umbrellas everywhere in the stands!'];
+  setCamera(s, 8, false);
+  convergeCamera(s, 120);
+  frozen = true;
+  presetMode = 'goal';
+  return s;
+}
+
+// Full-time: LIGHTNING win the Monsoon Derby 2-1. Breakdown, man of
+// the match (G. Carter), rematch prompt.
+export function presetFulltime(s) {
+  presetPlay(s);
+  s.screen = 'fulltime';
+  s.half = 2;
+  s.clock = 0;
+  s.score = [2, 1];
+  s.stats.shots = [9, 6];
+  s.stats.onTarget = [5, 2];
+  s.stats.xg = [1.64, 0.73];
+  s.stats.passes = [58, 47];
+  s.stats.tackles = [11, 8];
+  s.stats.fouls = [3, 4];
+  s.stats.saves = [1, 3];
+  s.stats.possession = [54, 46];
+  s.banner = null;
+  s.celebrate = 0;
+
+  const carter = findPlayer(s, 'G. Carter');
+  if (carter) {
+    carter.goals = 2;
+    carter.shots = 4;
+    carter.passes = 18;
+    carter.tackles = 2;
   }
-  for (const c of state.crowd) c.excite = 1;
-  // Goal broadcast: slow motion + Replay Cam on the goal mouth. The scorer
-  // minute comes from the same clock the scoreboard shows (2nd half, 00:38
-  // left = 4th minute) — never a hardcoded number.
-  state.timeScale = 0.45;
-  state.camGoal = { x: 96 + 1088, y: 106 + 516 / 2 };
-  state.camReturn = 1;
-  setCamera(state, 8, true); // REPLAY CAM
-  state.camToast = '9 · REPLAY CAM';
-  state.camToastT = 1.8;
-  showBanner(state, 'GOAL!', `LIGHTNING FC — G. Carter ${minuteLabel(state)}'`, '#f5c518');
-  state.banner.t = 5; // hold the call for the screenshot
-  pushCommentary(state, 'GOAL! The crowd erupts — umbrellas everywhere in the stands!');
+  s.motm = {
+    name: 'G. Carter',
+    team: 0,
+    num: 7,
+    role: 'FW',
+    goals: 2,
+    shots: 4,
+    passes: 18,
+    tackles: 2,
+    rating: 8.7,
+  };
+  setCamera(s, 3, false);
+  convergeCamera(s, 120);
+  frozen = true;
+  presetMode = 'fulltime';
+  return s;
 }
 
-function presetFulltime() {
-  presetPlay();
-  state.screen = 'fulltime';
-  state.score = [2, 1];
-  state.stats.shots = [9, 6];
-  state.stats.onTarget = [5, 2];
-  state.stats.xg = [1.64, 0.73];
-  state.stats.passes = [58, 47];
-  state.stats.tackles = [11, 8];
-  state.stats.fouls = [3, 4];
-  state.stats.saves = [1, 3];
-  state.stats.possession = [54, 46];
-  const m = state.players[6];
-  m.goals = 2; m.shots = 4; m.passes = 18; m.tackles = 2; m.rating = 8.7;
-  state.motm = m;
-  setCamera(state, 3, true); // TACTICAL WIDE for the full-time shot
-}
-
+// Staging entry points: ?shot=play|goal|fulltime on the URL, or the
+// window hooks below (used by the screenshot harness).
+const params = new URLSearchParams(location.search);
 const shot = params.get('shot');
-if (shot === 'play') presetPlay();
-else if (shot === 'goal') presetGoal();
-else if (shot === 'fulltime') presetFulltime();
-else if (state.demo) startMatch(state);
+if (shot === 'play') presetPlay(state);
+else if (shot === 'goal') presetGoal(state);
+else if (shot === 'fulltime') presetFulltime(state);
 
-// ?cam=N overrides the preset (used by screenshots and the demo video).
-const camParam = params.get('cam');
-if (camParam !== null) {
-  const n = Number(camParam);
-  if (Number.isInteger(n)) setCamera(state, n, true);
+window.__presets = {
+  play: () => presetPlay(state),
+  goal: () => presetGoal(state),
+  fulltime: () => presetFulltime(state),
+  menu: () => {
+    state = createMatch();
+    frozen = false;
+    presetMode = null;
+    return state;
+  },
+};
+window.__game = () => state;
+
+function onKickoff() {
+  frozen = false;
+  presetMode = null;
+  playWhistle(1);
 }
 
-// ---- menu / screen input ------------------------------------------------------
-function hitMenuButtons() {
-  if (!input.mouseClicked()) return;
-  const m = input.mouseState();
-  for (const b of menuButtons(state)) {
-    if (m.x >= b.x && m.x <= b.x + b.w && m.y >= b.y && m.y <= b.y + b.h) {
-      playClick();
-      if (b.id.startsWith('formation-')) {
-        state.formations[state.userTeam] = Number(b.id.slice(10));
-      } else if (b.id.startsWith('pressing-')) {
-        state.tactics[state.userTeam].pressing = Number(b.id.slice(9));
-      } else if (b.id.startsWith('team-')) {
-        state.userTeam = Number(b.id.slice(5));
-      } else if (b.id.startsWith('cam-')) {
-        setCamera(state, Number(b.id.slice(4)), false);
-      } else if (b.id === 'kickoff') {
-        unlockAudio();
-        startMatch(state);
-      }
-      return;
+function bestPassTarget(me, wx, wy) {
+  let best = null;
+  let bestScore = Infinity;
+  for (const p of state.players) {
+    if (p.team !== me.team || p === me) continue;
+    const d = dist(wx, wy, p.x, p.y);
+    const ahead = p.x - me.x;
+    const score = d - Math.max(0, ahead) * 0.5;
+    if (score < bestScore) {
+      bestScore = score;
+      best = p;
     }
   }
+  return best;
 }
 
-// Camera panel clicks during play: consume the click so it never becomes a
-// pass or a shot.
-function hitCameraPanel() {
-  if (!input.mouseClicked()) return false;
-  const m = input.mouseState();
-  for (const b of cameraButtons(state)) {
-    if (m.x >= b.x && m.x <= b.x + b.w && m.y >= b.y && m.y <= b.y + b.h) {
-      playClick();
-      setCamera(state, Number(b.id.slice(4)), false);
-      input.consumeClick();
-      return true;
-    }
+function hitButton(buttons, m) {
+  if (!buttons || !m) return null;
+  for (const b of buttons) {
+    if (m.x >= b.x && m.x <= b.x + b.w && m.y >= b.y && m.y <= b.y + b.h) return b.id;
   }
-  return false;
+  return null;
 }
 
-function restartSecondHalf() {
-  // Second half: re-place players in the (possibly new) formation.
-  const keepScore = state.score;
-  const keepStats = state.stats;
-  const keepShotLog = state.shotLog;
-  const keepCommentary = state.commentary;
-  const keepLastXG = state.lastXG;
-  startMatch(state);
-  state.score = keepScore;
-  state.stats = keepStats;
-  state.shotLog = keepShotLog;
-  state.commentary = keepCommentary;
-  state.lastXG = keepLastXG;
-  state.half = 2;
-  state.attackRight = [false, true];
-  state.screen = 'playing';
-  state.clock = 120;
-  playWhistle(false);
-  pushCommentary(state, 'Second half underway — LIGHTNING now attack the left-hand goal.');
-}
-
-function halftimeInput(dt) {
-  // Demo autoplay never waits for a key: restart after a short breather.
-  if (state.demo) {
-    state.halftimeTimer = (state.halftimeTimer || 0) + dt;
-    if (state.halftimeTimer > 2.5) {
-      state.halftimeTimer = 0;
-      restartSecondHalf();
-    }
-    return;
-  }
-  if (input.wasPressed('enter')) {
-    restartSecondHalf();
-    return;
-  }
-  if (input.mouseClicked()) {
-    const m = input.mouseState();
-    for (let i = 0; i < 3; i++) {
-      const x = 300 + i * 232;
-      const y = 300;
-      if (m.x >= x && m.x <= x + 212 && m.y >= y && m.y <= y + 96) {
-        state.formations[state.userTeam] = i;
-        playClick();
-      }
-    }
-  }
-}
-
-// ---- main loop ------------------------------------------------------------------
-let last = performance.now();
-function frame(now) {
-  let dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  unlockAudio();
-  if (input.wasPressed('mute')) state.muted = toggleMute();
-  // C cycles the broadcast camera on every screen.
-  if (input.wasPressed('camera')) {
-    cycleCamera(state);
-    playClick();
-  }
-  updateCamera(state, dt);
-
-  if (state.screen === 'menu') {
-    hitMenuButtons();
-    updateMatch(state, dt, input); // rain + crowd keep moving behind the menu
-  } else if (state.screen === 'halftime') {
-    halftimeInput(dt);
-    updateMatch(state, dt, input);
-  } else if (state.screen === 'fulltime') {
-    if (input.wasPressed('enter')) {
-      state.screen = 'menu';
-      playClick();
-    }
-    updateMatch(state, dt, input);
+function handlePlayClick(m) {
+  const wx = worldFrom('x', m.y, m.x / VIEW_W);
+  const wy = worldFrom('y', m.x, m.y / VIEW_H);
+  const me = state.players[state.controlled];
+  if (!me) return;
+  // A click deep in the attacking third is a shot; anywhere else is a pass.
+  if (wx > 1020 && me.x > 700) {
+    doShoot(state, me, 0.9, 1184, clamp(wy, 310, 418));
   } else {
-    // Demo autoplay cycles the camera so the video shows the presets.
-    if (state.demo && state.celebrate <= 0) {
-      state.demoCamTimer = (state.demoCamTimer || 0) + dt;
-      if (state.demoCamTimer > 9) {
-        state.demoCamTimer = 0;
-        cycleCamera(state);
-      }
-    }
-    hitCameraPanel();
-    // Goal slow motion scales the simulation clock.
-    const simDt = dt * state.speed * (state.timeScale || 1);
-    // Sub-step at high speed so physics stays stable.
-    const steps = state.speed > 1 ? Math.ceil(state.speed) : 1;
-    for (let i = 0; i < steps; i++) updateMatch(state, simDt / steps, input);
+    const mate = bestPassTarget(me, wx, wy);
+    if (mate) doPass(state, me, mate, 1);
   }
+}
+
+function tick(dt) {
+  if (state.screen === 'menu') {
+    frozen = false;
+    presetMode = null;
+    const ms = input.mouseState();
+    if (ms.clicked) {
+      unlockAudio();
+      const hit = hitButton(menuButtons(state), ms);
+      if (hit) {
+        if (hit === 'kickoff') {
+          startMatch(state);
+          onKickoff();
+        } else if (hit.startsWith('team-')) {
+          state.userTeam = Number(hit.slice(5));
+          playClick();
+        } else if (hit.startsWith('formation-')) {
+          state.formations[state.userTeam] = Number(hit.slice(10));
+          playClick();
+        } else if (hit.startsWith('pressing-')) {
+          state.tactics[state.userTeam].pressing = Number(hit.slice(9));
+          playClick();
+        } else if (hit.startsWith('cam-')) {
+          setCamera(state, Number(hit.slice(4)), false);
+          playClick();
+        }
+      }
+      input.consumeClick();
+    }
+    updateCamera(state, dt);
+  } else if (state.screen === 'playing') {
+    if (!frozen) updateMatch(state, dt, input);
+    else state.elapsed += dt;
+    updateCamera(state, dt);
+    const ms = input.mouseState();
+    if (ms.clicked) {
+      unlockAudio();
+      const hit = hitButton(cameraButtons(state), ms);
+      if (hit && hit.startsWith('cam-')) {
+        setCamera(state, Number(hit.slice(4)), true);
+        playClick();
+      } else {
+        handlePlayClick(ms);
+      }
+      input.consumeClick();
+    }
+    if (state.screen !== 'playing' && prevScreen === 'playing') {
+      playWhistle(1);
+    }
+  } else if (state.screen === 'fulltime') {
+    updateCamera(state, dt);
+    if (input.mouseState().clicked) {
+      unlockAudio();
+      state = createMatch();
+      startMatch(state);
+      onKickoff();
+      input.consumeClick();
+    }
+  }
+  prevScreen = state.screen;
+}
+
+function frame(now) {
+  const dt = clamp((now - lastTime) / 1000, 0, 0.05);
+  lastTime = now;
+  tick(dt);
   draw(state);
   input.endFrame();
-  requestAnimationFrame(frame);
+requestAnimationFrame(frame);
 }
+
+  // Keyboard shortcuts the input module does not surface (its
+// wasPressed/isDown never fire for keys; movement, shooting and passing
+// are read by updateMatch itself). Ignore auto-repeat so holding C
+// cycles once per press.
+window.addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  if (e.code === 'KeyC') {
+    if (state.screen === 'menu' || state.screen === 'playing') cycleCamera(state);
+  } else if (e.code === 'Enter') {
+    if (state.screen === 'menu') {
+      unlockAudio();
+      startMatch(state);
+      onKickoff();
+    } else if (state.screen === 'fulltime') {
+      unlockAudio();
+      state = createMatch();
+      startMatch(state);
+      onKickoff();
+    }
+  } else if (e.code === 'KeyM') {
+    if (state.screen === 'playing') toggleMute();
+  } else if (e.code === 'KeyS') {
+    if (state.screen === 'playing' && !frozen) {
+      const me = state.players[state.controlled];
+      if (me) doSlideTackle(state, me);
+    }
+  }
+});
+
+
 requestAnimationFrame(frame);
