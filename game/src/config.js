@@ -27,35 +27,35 @@ export const PUDDLES = [
 
 export const TEAMS = [
   {
-    name: 'KILAT FC',
-    short: 'KIL',
+    name: 'LIGHTNING FC',
+    short: 'LIGHTNING',
     colour: '#f5c518', // lightning yellow
     trim: '#111111',
     keeperColour: '#ff5a3c',
     players: [
-      { num: 1, name: 'A. Guntur', role: 'GK' },
-      { num: 2, name: 'D. Halilintar', role: 'DF' },
-      { num: 3, name: 'S. Langit', role: 'DF' },
-      { num: 4, name: 'B. Cahaya', role: 'DF' },
-      { num: 5, name: 'R. Petir', role: 'MF' },
-      { num: 6, name: 'F. Awan', role: 'MF' },
-      { num: 7, name: 'G. Surya', role: 'FW' },
+      { num: 1, name: 'A. Bolt', role: 'GK' },
+      { num: 2, name: 'D. Storm', role: 'DF' },
+      { num: 3, name: 'S. Gale', role: 'DF' },
+      { num: 4, name: 'B. Blaze', role: 'DF' },
+      { num: 5, name: 'R. Frost', role: 'MF' },
+      { num: 6, name: 'F. Reed', role: 'MF' },
+      { num: 7, name: 'G. Carter', role: 'FW' },
     ],
   },
   {
-    name: 'BADAI UNITED',
-    short: 'BDU',
+    name: 'STORM UNITED',
+    short: 'STORM',
     colour: '#14b8a6', // storm teal
     trim: '#f8fafc',
     keeperColour: '#f97316',
     players: [
-      { num: 1, name: 'T. Samudra', role: 'GK' },
-      { num: 2, name: 'H. Topan', role: 'DF' },
-      { num: 3, name: 'O. Gelombang', role: 'DF' },
-      { num: 4, name: 'M. Angin', role: 'DF' },
-      { num: 5, name: 'J. Hujan', role: 'MF' },
-      { num: 6, name: 'K. Ombak', role: 'MF' },
-      { num: 7, name: 'P. Pusaran', role: 'FW' },
+      { num: 1, name: 'T. Rivers', role: 'GK' },
+      { num: 2, name: 'H. Hayes', role: 'DF' },
+      { num: 3, name: 'O. Marsh', role: 'DF' },
+      { num: 4, name: 'M. Fox', role: 'DF' },
+      { num: 5, name: 'J. Cole', role: 'MF' },
+      { num: 6, name: 'K. Drake', role: 'MF' },
+      { num: 7, name: 'P. Morgan', role: 'FW' },
     ],
   },
 ];
@@ -126,7 +126,7 @@ export const PLAYER_SKILL = [
 
 export const COMMENTARY_OPENERS = [
   'The rain is hammering down at the Monsoon Arena — floodlights on, puddles everywhere.',
-  'KILAT FC in yellow and black, BADAI UNITED in teal and white. Seven a side, two halves of two minutes.',
+  'LIGHTNING FC in yellow and black, STORM UNITED in teal and white. Seven a side, two halves of two minutes.',
   'A wet ball skids faster than the players expect tonight. First touch will decide everything.',
 ];
 
@@ -144,8 +144,8 @@ export const COMMENTARY_SAVE = [
 export const COMMENTARY_GENERIC = [
   'The ball skids across a puddle and dies — the rain is a twelfth player tonight.',
   'A crunching slide tackle sprays water ten metres. The crowd loves it.',
-  'KILAT recycle possession. The tempo drops, the rain does not.',
-  'BADAI press high — three shirts around the ball carrier.',
+  'LIGHTNING recycle possession. The tempo drops, the rain does not.',
+  'STORM press high — three shirts around the ball carrier.',
   'A through ball splits the line! The striker is in behind!',
   'The floodlights catch the rain like silver threads over the pitch.',
 ];

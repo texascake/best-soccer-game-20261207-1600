@@ -27,7 +27,7 @@ export function createMatch() {
     clock: HALF_SECONDS, // counts down
     score: [0, 0],
     userTeam: 0,
-    attackRight: [true, false], // KILAT attacks right in half 1
+    attackRight: [true, false], // LIGHTNING attacks right in half 1
     formations: [0, 0],
     tactics: [
       { pressing: 1, tempo: 1 },
@@ -35,6 +35,11 @@ export function createMatch() {
     ],
     players: [],
     ball: { x: 0, y: 0, vx: 0, vy: 0, z: 0, vz: 0 },
+    // Ball motion trail: the ball's last recorded spots ({ x, y, z }),
+    // distance-spaced, newest last. Visual only — it never moves the ball
+    // and never feeds any rule; render.js draws it so a pass travelling
+    // or a shot rising reads in a still frame.
+    ballTrail: [],
     ballOwner: -1,
     controlled: 6, // index into players (user's forward at kickoff)
     power: 0, charging: false,
@@ -60,19 +65,26 @@ export function createMatch() {
     kickoffFreeze: 0,
     aiPass: null, aiShoot: null, aiThroughBall: null,
     muted: false,
+    // Broadcast camera (camera.js): preset index, where to return after a
+    // goal replay, the smoothed view, toast, and the goal being replayed.
+    cam: 0,
+    camReturn: 0,
+    camView: null,
+    camToast: '',
+    camToastT: 0,
+    camGoal: null,
+    timeScale: 1,
   };
   for (let i = 0; i < 200; i++) {
     state.rain.push({ x: Math.random() * 1280, y: Math.random() * 720, len: 14 + Math.random() * 14, sp: 620 + Math.random() * 260 });
   }
-  // Crowd: dots in the stands around the pitch, each with a home y and energy.
+  // Crowd: dots in the stands around the pitch. Stored as fractions so the
+  // renderer can place them against the projected pitch: fx runs along a
+  // stand, side picks the stand (0 top, 1 bottom, 2 left, 3 right), v is the
+  // offset out from the pitch edge.
   for (let i = 0; i < 420; i++) {
     const side = i % 4;
-    let x, y;
-    if (side === 0) { x = 24 + Math.random() * 1232; y = 70 + Math.random() * 26; }
-    else if (side === 1) { x = 24 + Math.random() * 1232; y = 632 + Math.random() * 30; }
-    else if (side === 2) { x = 8 + Math.random() * 66; y = 110 + Math.random() * 500; }
-    else { x = 1206 + Math.random() * 66; y = 110 + Math.random() * 500; }
-    state.crowd.push({ x, y, baseY: y, c: ['#f5c518', '#14b8a6', '#f8fafc', '#ff5a3c', '#f97316'][i % 5], ph: Math.random() * 6.28, excite: 0 });
+    state.crowd.push({ fx: Math.random(), side, v: Math.random(), c: ['#f5c518', '#14b8a6', '#f8fafc', '#ff5a3c', '#f97316'][i % 5], ph: Math.random() * 6.28, excite: 0 });
   }
   return state;
 }
@@ -105,7 +117,8 @@ export function startMatch(state) {
   state.score = [0, 0];
   state.attackRight = [true, false];
   state.ball = { x: PITCH.x + PITCH.w / 2, y: PITCH.y + PITCH.h / 2, vx: 0, vy: 0, z: 0, vz: 0 };
-  state.ballOwner = 6; // KILAT forward takes kickoff
+  state.ballTrail = [];
+  state.ballOwner = 6; // LIGHTNING forward takes kickoff
   state.controlled = 6;
   state.stats = {
     shots: [0, 0], onTarget: [0, 0], xg: [0, 0],
@@ -117,18 +130,45 @@ export function startMatch(state) {
   state.celebrate = 0;
   state.scorer = null;
   state.banner = null;
+  state.timeScale = 1;
+  state.camGoal = null;
   state.commentary = [...COMMENTARY_OPENERS];
   state.kickoffFreeze = 0.8;
   state.motm = null;
   playWhistle(false);
-  pushCommentary(state, 'Kick-off! KILAT FC get us underway in the pouring rain.');
+  pushCommentary(state, 'Kick-off! LIGHTNING FC get us underway in the pouring rain.');
 }
 
+// Ball trail: at most 12 spots, one per ~14 px the ball travels (or a sharp
+// rise in z). Distance spacing keeps the trail the same length at any speed,
+// so a pass and a shot both leave a readable arc behind the ball.
+export const BALL_TRAIL_MAX = 12;
+export const BALL_TRAIL_GAP = 14;
+export function trailPush(trail, x, y, z) {
+  const last = trail[trail.length - 1];
+  if (last && Math.hypot(x - last.x, y - last.y) < BALL_TRAIL_GAP && Math.abs(z - last.z) < 12) return;
+  trail.push({ x, y, z });
+  if (trail.length > BALL_TRAIL_MAX) trail.shift();
+}
+
+// Record the ball's current spot in the trail (visual only — no physics,
+// no rules read it). Called once per update, after the ball has moved.
+function recordBallTrail(state) {
+  if (!state.ballTrail) state.ballTrail = [];
+  const b = state.ball;
+  trailPush(state.ballTrail, b.x, b.y, b.z);
+}
+
+// Match minute of the current moment, as a plain minute number ('1'..'4').
+// It is derived from the SAME clock value the scoreboard shows: the clock
+// counts down from HALF_SECONDS, so the time played is
+// (half - 1) * HALF_SECONDS + (HALF_SECONDS - clock). A goal scored while
+// the scoreboard reads 00:38 in the 2nd half is in the 4th minute — never
+// a number from anywhere else. See tests/goal-minute.test.mjs.
 export function minuteLabel(state) {
   const played = (state.half - 1) * HALF_SECONDS + (HALF_SECONDS - state.clock);
-  const m = Math.floor(played / 60);
-  const s = Math.floor(played % 60);
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  const m = Math.floor(played / 60) + 1;
+  return String(m);
 }
 
 export function clockLabel(state) {
@@ -173,6 +213,7 @@ export function doPass(state, fromIdx, targetIdx, through) {
   const ty = to.y + to.vy * 0.22;
   const d = dist(from.x, from.y, tx, ty);
   const speed = through ? 460 : 380;
+  state.ballTrail = []; // a new kick starts a fresh trail
   state.ball.x = from.x; state.ball.y = from.y;
   state.ball.vx = ((tx - from.x) / d) * speed;
   state.ball.vy = ((ty - from.y) / d) * speed;
@@ -194,6 +235,7 @@ export function doShoot(state, fromIdx, power, tx, ty) {
   const aimY = ty !== undefined ? ty : cy + (Math.random() - 0.5) * GOAL_HALF * 1.7;
   const d = dist(from.x, from.y, aimX, aimY);
   const speed = 420 + power * 520;
+  state.ballTrail = []; // a new kick starts a fresh trail
   state.ball.x = from.x; state.ball.y = from.y;
   state.ball.vx = ((aimX - from.x) / d) * speed;
   state.ball.vy = ((aimY - from.y) / d) * speed;
@@ -253,6 +295,7 @@ function giveFreeKick(state, team, x, y) {
   const p = state.players[best];
   p.x = clamp(x, PITCH.x + 30, PITCH.x + PITCH.w - 30);
   p.y = clamp(y, PITCH.y + 30, PITCH.y + PITCH.h - 30);
+  state.ballTrail = []; // the ball teleports to the taker
   state.ball.x = p.x; state.ball.y = p.y;
   state.ball.vx = 0; state.ball.vy = 0;
   state.ballOwner = best;
@@ -269,6 +312,15 @@ function onGoal(state, scoringTeam) {
   state.lastScorerTeam = scoringTeam;
   state.celebrate = 3.2;
   crowdExcite(state, 1);
+  // Broadcast treatment: slow motion + cut to the Replay Cam on the goal
+  // mouth, then back to the viewer's preset at the restart kickoff.
+  state.timeScale = 0.45;
+  const gx = state.attackRight[scoringTeam] ? PITCH.x + PITCH.w : PITCH.x;
+  state.camGoal = { x: gx, y: PITCH.y + PITCH.h / 2 };
+  state.camReturn = state.cam;
+  state.cam = 8; // REPLAY CAM
+  state.camToast = '9 · REPLAY CAM';
+  state.camToastT = 1.8;
   showBanner(state, 'GOAL!', `${TEAMS[scoringTeam].name} — ${scorer.name} ${minuteLabel(state)}'`, '#f5c518');
   pushCommentary(state, COMMENTARY_GOAL[Math.floor(Math.random() * COMMENTARY_GOAL.length)]);
   playCheer(true);
@@ -278,11 +330,17 @@ function onGoal(state, scoringTeam) {
 function resetKickoff(state, concedingTeam) {
   placePlayers(state, false);
   state.ball = { x: PITCH.x + PITCH.w / 2, y: PITCH.y + PITCH.h / 2, vx: 0, vy: 0, z: 0, vz: 0 };
+  state.ballTrail = [];
   state.ballOwner = concedingTeam * 7 + 6;
   state.controlled = state.userTeam * 7 + 6;
   state.kickoffFreeze = 0.8;
   state.celebrate = 0;
   state.scorer = null;
+  // End of the goal broadcast: full speed again, camera back to the
+  // viewer's preset, replay anchor cleared.
+  state.timeScale = 1;
+  state.cam = state.camReturn;
+  state.camGoal = null;
 }
 
 function computeMOTM(state) {
@@ -560,6 +618,10 @@ export function updateMatch(state, dt, input) {
       }
     }
   }
+
+  // Trail: record where the ball is now (owned dribble or loose flight) —
+  // the still frames read the motion from this, not from the ball alone.
+  recordBallTrail(state);
 
   // Out of bounds (touchline) while loose: throw-in to the other team.
   if (state.ballOwner < 0) {

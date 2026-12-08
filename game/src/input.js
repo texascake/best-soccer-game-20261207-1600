@@ -12,7 +12,8 @@ const KEYMAP = {
   ArrowLeft: 'left', KeyA: 'left',
   ArrowRight: 'right', KeyD: 'right',
   Space: 'shoot', KeyZ: 'shoot',
-  KeyX: 'pass', KeyC: 'pass',
+  KeyX: 'pass',
+  KeyC: 'camera', // C cycles the broadcast camera (camera.js)
   ShiftLeft: 'sprint', ShiftRight: 'sprint',
   KeyM: 'mute',
   Enter: 'enter',
@@ -67,6 +68,9 @@ export function isDown(name) { return keys.has(name); }
 export function wasPressed(name) { return pressed.has(name); }
 export function mouseState() { return mouse; }
 export function mouseClicked() { return mouse.clicked; }
+// Swallow a click the UI already used (camera panel), so the match never
+// reads it as a pass or a shot.
+export function consumeClick() { mouse.clicked = false; }
 
 // Call once at the end of every frame: edges live for exactly one frame.
 export function endFrame() {
