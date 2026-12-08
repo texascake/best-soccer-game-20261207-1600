@@ -50,9 +50,6 @@ function axisOf(state) { return ensureCamView(state).axis; }
 function latRange(state) {
   return axisOf(state) === 'x' ? [PITCH.y, PITCH.y + PITCH.h] : [PITCH.x, PITCH.x + PITCH.w];
 }
-function depthSpan(state) {
-  return axisOf(state) === 'x' ? PITCH.w : PITCH.h;
-}
 function latCentre(state) {
   const [a, b] = latRange(state);
   return (a + b) / 2;
@@ -92,7 +89,6 @@ function polyWorld(state, pts, close) {
 function drawPitch(state) {
   const axis = axisOf(state);
   const [latMin, latMax] = latRange(state);
-  const span = depthSpan(state);
   const latW = latMax - latMin;
   const cLat = latCentre(state);
 
@@ -145,56 +141,147 @@ function drawPitch(state) {
   const cs = project(state, cc.x, cc.y);
   ctx.arc(cs.x, cs.y, Math.max(2, 5 * cs.s), 0, Math.PI * 2);
   ctx.fill();
-  // Boxes + penalty spots + arcs, at both ends.
+  // Boxes + penalty spots + arcs, at both ends — drawn in WORLD
+  // coordinates (v3 fix). The old code drew them in (lateral, depth)
+  // space, where depth runs along the camera axis: for the 'y' cameras
+  // (Broadcast, Tactical, ...) depth is the pitch WIDTH, so the boxes
+  // and goals landed on the touchlines (top/bottom of the screen)
+  // instead of on the goal lines. World coordinates put them on the
+  // real goal lines (x = 96 left, x = 1184 right) for every camera.
+  const CY = PITCH.y + PITCH.h / 2; // 364, the pitch centre line
   for (const end of [0, 1]) {
-    const dir = end === 0 ? 1 : -1;
-    const d0 = end === 0 ? 0 : 1;
-    const dBox = end === 0 ? 150 / span : 1 - 150 / span;
-    const dSix = end === 0 ? 62 / span : 1 - 62 / span;
+    const dir = end === 0 ? 1 : -1; // +1: left goal, play runs right
+    const gx = end === 0 ? PITCH.x : PITCH.x + PITCH.w;
+    const inX = (d) => gx + dir * d; // d units in from this goal line
     ctx.strokeStyle = 'rgba(255,255,255,0.85)';
     ctx.lineWidth = 2.5;
-    polyLD(state, [[cLat - 120, d0], [cLat - 120, dBox], [cLat + 120, dBox], [cLat + 120, d0]], true);
+    // Penalty box: 150 deep, 240 wide (±120 from the centre line).
+    polyWorld(state, [[gx, CY - 120], [inX(150), CY - 120], [inX(150), CY + 120], [gx, CY + 120]], true);
     ctx.stroke();
-    polyLD(state, [[cLat - 62, d0], [cLat - 62, dSix], [cLat + 62, dSix], [cLat + 62, d0]], true);
+    // Six-yard box: 62 deep, 124 wide (±62).
+    polyWorld(state, [[gx, CY - 62], [inX(62), CY - 62], [inX(62), CY + 62], [gx, CY + 62]], true);
     ctx.stroke();
-    // Penalty spot.
-    const dSpot = end === 0 ? 104 / span : 1 - 104 / span;
-    const spotW = worldFrom(axis, cLat, dSpot);
-    const sq = project(state, spotW.x, spotW.y);
+    // Penalty spot: 104 in from the goal line, on the centre line.
+    const spot = { x: inX(104), y: CY };
+    const sq = project(state, spot.x, spot.y);
     ctx.fillStyle = 'rgba(255,255,255,0.85)';
     ctx.beginPath();
     ctx.arc(sq.x, sq.y, Math.max(2, 3 * sq.s), 0, Math.PI * 2);
     ctx.fill();
-    // Penalty arc: bulges toward the middle of the pitch.
+    // Penalty arc: radius 52 around the spot, bulging toward midfield.
     const arcPts = [];
     for (let i = 0; i <= 16; i++) {
       const a = -Math.PI / 3 + (i / 16) * (Math.PI * 2 / 3);
-      arcPts.push([cLat + Math.sin(a) * 52, dSpot + dir * (Math.cos(a) * 52) / span]);
+      arcPts.push({ x: spot.x + dir * Math.cos(a) * 52, y: CY + Math.sin(a) * 52 });
     }
-    polyLD(state, arcPts);
+    polyWorld(state, arcPts);
     ctx.stroke();
   }
-  // Goals: white frames + net hatch, just beyond each end line.
+  // Goals: white frames + net hatch, just beyond each goal line —
+  // also in world coordinates (v3 fix, same reason as the boxes).
   for (const end of [0, 1]) {
-    const dOut = end === 0 ? -GOAL_DEPTH / span : 1 + GOAL_DEPTH / span;
-    const d0 = end === 0 ? 0 : 1;
+    const dir = end === 0 ? 1 : -1;
+    const gx = end === 0 ? PITCH.x : PITCH.x + PITCH.w;
+    const gxOut = gx - dir * GOAL_DEPTH; // 30 beyond the goal line
+    const goalRect = [[gxOut, CY - GOAL_HALF], [gxOut, CY + GOAL_HALF], [gx, CY + GOAL_HALF], [gx, CY - GOAL_HALF]];
     ctx.fillStyle = 'rgba(255,255,255,0.12)';
-    quadLD(state, [[cLat - GOAL_HALF, dOut], [cLat + GOAL_HALF, dOut], [cLat + GOAL_HALF, d0], [cLat - GOAL_HALF, d0]]);
+    polyWorld(state, goalRect, true);
+    ctx.fill();
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 3;
-    polyLD(state, [[cLat - GOAL_HALF, dOut], [cLat + GOAL_HALF, dOut], [cLat + GOAL_HALF, d0], [cLat - GOAL_HALF, d0]], true);
+    polyWorld(state, goalRect, true);
     ctx.stroke();
     ctx.strokeStyle = 'rgba(255,255,255,0.35)';
     ctx.lineWidth = 1;
+    // Net hatch: vertical threads (goal line to the back of the net) ...
     for (let i = 1; i < 5; i++) {
-      const lat = cLat - GOAL_HALF + (GOAL_HALF * 2 * i) / 5;
-      polyLD(state, [[lat, dOut], [lat, d0]]);
+      const y = CY - GOAL_HALF + (GOAL_HALF * 2 * i) / 5;
+      polyWorld(state, [{ x: gxOut, y }, { x: gx, y }]);
       ctx.stroke();
     }
+    // ... and horizontal threads (across the mouth, into the net).
     for (let i = 1; i < 4; i++) {
-      const d = end === 0 ? (dOut * i) / 4 : 1 + ((dOut - 1) * i) / 4;
-      polyLD(state, [[cLat - GOAL_HALF, d], [cLat + GOAL_HALF, d]]);
+      const x = gx - dir * (GOAL_DEPTH * i) / 4;
+      polyWorld(state, [{ x, y: CY - GOAL_HALF }, { x, y: CY + GOAL_HALF }]);
       ctx.stroke();
+    }
+    // 3D goal frame (v3 round 4): the flat quad above marks the goal
+    // area, but on the trapezoid's slanted edge it foreshortens to a
+    // thin strip — no readable posts or net. Real posts stand UP off
+    // the turf, like players do: drawPlayer() rises 26*s to the
+    // shoulders and ~37*s to the top of the head, so a post 50 units
+    // tall reads slightly taller than a player at any camera. Posts
+    // are screen-space vertical (straight up from their projected
+    // base), the crossbar joins the two post tops, and the net runs
+    // back GOAL_DEPTH behind the line at the same height.
+    const POST_H = 50; // vertical rise, in the same units as player height
+    const topOf = (wx, wy) => {
+      const q = project(state, wx, wy);
+      const s = Math.max(0.45, q.s);
+      return { x: q.x, y: q.y - POST_H * s, gx: q.x, gy: q.y, s };
+    };
+    const seg = (a, b) => {
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    };
+    const atH = (p, f) => ({ x: p.gx, y: p.gy - POST_H * p.s * f });
+    const groundOf = (p) => ({ x: p.gx, y: p.gy });
+    const postA = topOf(gx, CY - GOAL_HALF);
+    const postB = topOf(gx, CY + GOAL_HALF);
+    const backA = topOf(gxOut, CY - GOAL_HALF);
+    const backB = topOf(gxOut, CY + GOAL_HALF);
+    // Net faces: faint fill so the goal reads as a box, not a flat quad.
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    for (const [a, b] of [[postA, backA], [postB, backB], [backA, backB]]) {
+      ctx.beginPath();
+      ctx.moveTo(a.gx, a.gy);
+      ctx.lineTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.lineTo(b.gx, b.gy);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // Net mesh: horizontals down each side + across the back, verticals
+    // along each side + across the back.
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = 1.2;
+    for (const f of [1 / 3, 2 / 3]) {
+      seg(atH(postA, f), atH(backA, f));
+      seg(atH(postB, f), atH(backB, f));
+      seg(atH(backA, f), atH(backB, f));
+    }
+    for (const f of [1 / 3, 2 / 3]) {
+      const sideA = topOf(gx - dir * GOAL_DEPTH * f, CY - GOAL_HALF);
+      const sideB = topOf(gx - dir * GOAL_DEPTH * f, CY + GOAL_HALF);
+      seg(groundOf(sideA), sideA);
+      seg(groundOf(sideB), sideB);
+    }
+    for (const f of [1 / 4, 1 / 2, 3 / 4]) {
+      const mid = topOf(gxOut, CY - GOAL_HALF + GOAL_HALF * 2 * f);
+      seg(groundOf(mid), mid);
+    }
+    // Frame, drawn last so it sits on top of the mesh: both posts, the
+    // crossbar, the rear uprights + rear crossbar, and the top side
+    // rails. Dark under-stroke first so white reads on green and white.
+    const frame = [
+      [groundOf(postA), postA],
+      [groundOf(postB), postB],
+      [postA, postB],
+      [groundOf(backA), backA],
+      [groundOf(backB), backB],
+      [backA, backB],
+      [postA, backA],
+      [postB, backB],
+    ];
+    ctx.lineCap = 'round';
+    for (let pass = 0; pass < 2; pass++) {
+      for (const [a, b] of frame) {
+        ctx.strokeStyle = pass === 0 ? 'rgba(0,0,0,0.35)' : '#ffffff';
+        ctx.lineWidth = pass === 0 ? Math.max(6, 9 * b.s) : Math.max(4.5, 7 * b.s);
+        seg(a, b);
+      }
     }
   }
   // Corner flags.
@@ -684,11 +771,33 @@ function drawBanner(state) {
   ctx.save();
   ctx.globalAlpha = alpha;
   const scale = 1 + (2.2 - Math.min(2.2, b.t)) * 0.06;
-  ctx.translate(VIEW_W / 2, 300);
+  // Main line sits high of centre (y=250, not 300): at 300 its 84px
+  // glyphs covered the midfielders' name labels around the centre
+  // circle (S. Gale, J. Cole); at 250 it clears them and the ribbon.
+  ctx.translate(VIEW_W / 2, 250);
   ctx.scale(scale, scale);
   shadowText(b.text, 0, 0, 84, b.colour, 'center', 900);
-  if (b.sub) shadowText(b.sub, 0, 58, 20, '#ffffff', 'center', 700);
   ctx.restore();
+  // Scorer line (v3 round 4): it used to sit 80px under GOAL! at
+  // mid-screen, on top of the goalmouth players' name labels. It now
+  // rides as its own ribbon just below the HUD — under the camera pill
+  // (ends HUD_H+32), above the far stand — where no player label ever
+  // reaches.
+  if (b.sub) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = '800 17px Arial, sans-serif';
+    const w = ctx.measureText(b.sub).width + 44;
+    const y = HUD_H + 52;
+    ctx.fillStyle = 'rgba(8,18,32,0.92)';
+    rr(VIEW_W / 2 - w / 2, y - 15, w, 30, 15);
+    ctx.fill();
+    ctx.strokeStyle = '#f5c518';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    text(b.sub, VIEW_W / 2, y + 1, 17, '#f5c518', 'center', 800);
+    ctx.restore();
+  }
 }
 
 // Big preset name on screen for a beat after every switch.

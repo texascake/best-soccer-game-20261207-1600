@@ -14,7 +14,7 @@ import { PITCH, VIEW_W, VIEW_H, HUD_H, TICKER_H } from './config.js';
 import { clamp, lerp } from './physics.js';
 
 export const CAMERAS = [
-  { name: 'Broadcast', short: 'BROADCAST', axis: 'y', tilt: 0.42, zoom: 0.92, sy: 400, anchor: 'ball', desc: 'The classic wide view' },
+  { name: 'Broadcast', short: 'BROADCAST', axis: 'y', tilt: 0.42, zoom: 0.70, sy: 400, anchor: 'ball', desc: 'The classic wide view' },
   { name: 'Sideline Low', short: 'SIDELINE', axis: 'y', tilt: 0.55, zoom: 0.81, sy: 280, anchor: 'ball', desc: 'Low and tight on the touchline' },
   { name: 'Behind Goal', short: 'BEHIND GOAL', axis: 'x', tilt: 0.50, zoom: 1.05, sy: 350, anchor: 'goal', desc: 'Straight down the barrel' },
   { name: 'Tactical Wide', short: 'TACTICAL', axis: 'y', tilt: 0.28, zoom: 0.62, sy: 360, anchor: 'ball', desc: 'Whole pitch, read the shape' },
@@ -32,6 +32,9 @@ export const CAMERAS = [
 let current = null;
 
 function anchorPoint(state, preset) {
+  // Staging override (set by presetGoal): a fixed anchor, independent of
+  // the preset's own anchor rule.
+  if (state.camAnchor) return state.camAnchor;
   const cx = PITCH.x + PITCH.w / 2;
   const cy = PITCH.y + PITCH.h / 2;
   const ball = state.ball || { x: cx, y: cy };

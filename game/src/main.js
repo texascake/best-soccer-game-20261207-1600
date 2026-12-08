@@ -58,7 +58,8 @@ function convergeCamera(s, steps) {
   for (let i = 0; i < (steps || 120); i++) updateCamera(s, 0.016);
 }
 
-// 2nd half, 00:47 left, LIGHTNING 1-0 STORM, camera 4 Tactical Wide.
+// 2nd half, 00:47 left, LIGHTNING 1-0 STORM, CAM 1 Broadcast (v3:
+// the live-play shot is the TV broadcast angle, both goals in frame).
 // The ball has just left R. Frost's boot, mid-pass, trail behind it.
 export function presetPlay(s) {
   startMatch(s);
@@ -122,7 +123,7 @@ export function presetPlay(s) {
   trailPush(s.ballTrail, 705, 318, 0);
 
   s.commentary = ['LIGHTNING recycle possession. The tempo drops, the rain does not.'];
-  setCamera(s, 3, false);
+  setCamera(s, 0, false);
   convergeCamera(s, 120);
   frozen = true;
   presetMode = 'play';
@@ -131,11 +132,22 @@ export function presetPlay(s) {
 
 // 2nd half, 00:38 left, LIGHTNING 2-1 STORM. G. Carter has just
 // scored; the ball is on a rising arc into the goal, the crowd erupts,
-// camera 9 Replay Cam.
+// CAM 1 Broadcast (v3: the goal shot is the TV angle, not Replay Cam).
 export function presetGoal(s) {
   presetPlay(s);
   s.clock = 38;
   s.score = [2, 1];
+  // Two more goals since the play shot (1-0 -> 2-1), so the numbers
+  // must move with the score: shots 5-3 -> 6-4, xG 0.86-0.41 ->
+  // 1.12-0.68, possession 61%-39% -> 59%-41%, last shot 0.24/4' ->
+  // 0.31/4'. (On-target 3-1 -> 4-2 and passes 34-22 -> 36-24 move
+  // with the two goals as well; all still below the full-time totals.)
+  s.stats.shots = [6, 4];
+  s.stats.onTarget = [4, 2];
+  s.stats.xg = [1.12, 0.68];
+  s.stats.passes = [36, 24];
+  s.stats.possession = [59, 41];
+  s.lastXG = { value: 0.31, minute: 4 };
   s.celebrate = 1;
   for (const c of s.crowd) c.excite = 1;
 
@@ -143,12 +155,19 @@ export function presetGoal(s) {
   // is on his line, the scorer is beside the ball.
   placeAt(s, 'G. Carter', 1075, 300);
   placeAt(s, 'T. Rivers', 1130, 385);
+  // D. Storm's label clipped at the left screen edge from x=150; pull
+  // the keeper inside the box (still on his line's side) so the tag
+  // reads fully.
+  placeAt(s, 'D. Storm', 235, 364);
   placeAt(s, 'R. Tempest', 1045, 335);
   placeAt(s, 'H. Hayes', 1105, 265);
   placeAt(s, 'R. Frost', 1015, 385);
   placeAt(s, 'K. Drake', 1065, 430);
   placeAt(s, 'A. Bolt', 995, 445);
-  placeAt(s, 'S. Gale', 1025, 275);
+  // S. Gale's tag overlapped H. Hayes' tag at (1025, 275) — only 80
+  // world units away, so the pills collided on screen. Move Gale well
+  // clear (900, 235): ~185 from Hayes, ~175 from Carter.
+  placeAt(s, 'S. Gale', 900, 235);
 
   // A goal later, legs are heavier: team averages 59% / 66%.
   setStamina(s, 0, [66, 57, 55, 60, 84, 49, 42]);
@@ -168,9 +187,12 @@ export function presetGoal(s) {
   trailPush(s.ballTrail, 1080, 330, 18);
   trailPush(s.ballTrail, 1150, 350, 26);
 
-  showBanner(s, 'GOAL!', `LIGHTNING FC — G. Carter ${minuteLabel(s)}`, 2);
+  showBanner(s, 'GOAL!', `LIGHTNING FC — G. Carter ${minuteLabel(s)}'`, '#f5c518');
   s.commentary = ['GOAL! The crowd erupts — umbrellas everywhere in the stands!'];
-  setCamera(s, 8, false);
+  setCamera(s, 0, false);
+  // Anchor between mid-pitch and the right goal so the right goal frames
+  // in the right third of the screen and the whole pitch fits the frame.
+  s.camAnchor = { x: 750, y: 364 };
   convergeCamera(s, 120);
   frozen = true;
   presetMode = 'goal';

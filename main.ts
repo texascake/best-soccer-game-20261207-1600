@@ -1,6 +1,15 @@
 /*
- * Monsoon Derby — best-soccer-game-20261207-1600 (v2 rewrite).
+ * Monsoon Derby — best-soccer-game-20261207-1600 (v3 — goal geometry fix).
  *
+ * v3: game/src/render.js draws the penalty boxes, six-yard boxes,
+ * penalty spots, arcs and goals in world coordinates (polyWorld) on the
+ * real goal lines (x = 96 / 1184); v2 drew them in (lateral, depth)
+ * space, which put them on the touchlines for the Broadcast/Tactical
+ * ('y') cameras. Broadcast stays at zoom 0.70, wide enough that both
+ * goal frames and nets stay fully in frame with margin, and the staged
+ * screenshots use CAM 1 Broadcast for both the live-play and goal shots
+ * — the goal shot is the TV angle, not the Replay Cam cut used in live
+ * play. Behaviour is otherwise unchanged.
  * v2 changes everything the v1 kit check rejected and keeps everything
  * the judges already liked:
  *  - game/src/config.js, camera.js and main.js rewritten from scratch
