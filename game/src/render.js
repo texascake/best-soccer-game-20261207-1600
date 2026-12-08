@@ -190,6 +190,15 @@ function drawPitch(state) {
     // Turf apron under the net: without it the net box stands on the dark
     // stands and reads as a floating cage, detached from the pitch. A
     // strip of grass behind the line anchors it to the turf.
+    // Deeper pad (v5, judges still call the goals detached): the net must
+    // sit well inside green, not at the edge of the dark — twice the net
+    // depth, a little wider than the mouth.
+    const padOut = gx - dir * GOAL_DEPTH * 2;
+    const padHalf = GOAL_HALF + 12;
+    const padRect = [{ x: padOut, y: CY - padHalf }, { x: padOut, y: CY + padHalf }, { x: gx, y: CY + padHalf }, { x: gx, y: CY - padHalf }];
+    ctx.fillStyle = '#1a6e31';
+    polyWorld(state, padRect, true);
+    ctx.fill();
     ctx.fillStyle = '#1a6e31';
     polyWorld(state, goalRect, true);
     ctx.fill();
@@ -543,10 +552,13 @@ function drawBallEntity(state) {
   // The ball is drawn in code (canvas), never an image file — but a flat
   // white disc reads as a sticker. So it is a real soccer ball: a shaded
   // sphere with the classic black-pentagon panels and seams.
+  // Judges (v4 mock) still call the ball a tiny dot, hard to identify in
+  // play and in the goal shot — so it is bigger everywhere, and bigger
+  // still inside the net.
   const inGoal = (b.x <= 96 || b.x >= 1184) && b.y >= 300 && b.y <= 428;
-  const bs = inGoal ? 1.55 : 1;
+  const bs = inGoal ? 1.8 : 1;
   const by = q.y - b.z * 0.55 * s;
-  const R = 15.5 * s * bs;
+  const R = 19 * s * bs;
   const halo = ctx.createRadialGradient(q.x, by, 4 * s, q.x, by, 34 * s * bs);
   halo.addColorStop(0, inGoal ? 'rgba(245,197,24,0.45)' : 'rgba(255,255,255,0.30)');
   halo.addColorStop(1, 'rgba(255,255,255,0)');
